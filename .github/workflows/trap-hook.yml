@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             seed: linux-x86_64
             dev: ""
           - os: macos-latest
@@ -60,18 +60,6 @@ jobs:
           cp -R .github/trap-hook "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
           BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main -o trap
-      - name: Emit trap's Windows IR
-        if: runner.os == 'Linux'
-        run: |
-          cd "$RUNNER_TEMP/app"
-          BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
-          cp nostderr.c "$RUNNER_TEMP/ir-win/"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: runner.os == 'Linux'
-        with:
-          name: ir-win
-          path: ${{ runner.temp }}/ir-win
-          retention-days: 1
       - name: trap 9, stderr closed, setter found with dlsym
         run: |
           cd "$RUNNER_TEMP/app"
@@ -107,9 +95,36 @@ jobs:
             ${{ runner.temp }}/app/*.txt
             ${{ runner.temp }}/app/*.err
 
+  # The pinned seed has no Windows build, so Linux writes trap.exe's IR and Windows links it.
+  windows-ir:
+    name: windows IR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/seed.sh linux-x86_64
+      - name: Seed builds this branch's compiler, which emits trap.exe's IR
+        run: |
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/ws"
+          (cd "$RUNNER_TEMP/ws" && blood build blood.drive.main -o "$RUNNER_TEMP/blood")
+          "$RUNNER_TEMP/blood" build --std-store "$RUNNER_TEMP/std-store"
+          cd .github/trap-hook
+          BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
+          cp nostderr.c "$RUNNER_TEMP/ir-win/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ir-win
+          path: ${{ runner.temp }}/ir-win
+          retention-days: 1
+
   windows:
     name: windows-latest
-    needs: posix
+    needs: windows-ir
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
