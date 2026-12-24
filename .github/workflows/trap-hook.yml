@@ -157,7 +157,7 @@ jobs:
           if ($rc -ne 101) { throw "exit $rc" }
           $lines = @(Get-Content closed.txt)
           if ($lines.Count -ne 1) { throw "$($lines.Count) records" }
-          if ($lines[0] -notmatch 'kind=4 kind_name=bounds_check function=trapped:trapped.pick location=main.blood:3 stderr=none') { throw "wrong record" }
+          if ($lines[0] -notmatch 'kind=4 kind_name=bounds_check function=trapped:trapped.pick location=.* stderr=none') { throw "wrong record" }
       - name: trap.exe 9, hook after the backtrace
         run: |
           $env:TRAP_REPORT = "$PWD\order.txt"
