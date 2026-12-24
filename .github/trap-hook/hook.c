@@ -50,6 +50,8 @@ __attribute__((constructor)) static void install(void) {
 #else
     report = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (report < 0) return;
+    // With stderr closed, open() hands back fd 2; move the report off it so fd 2 stays closed.
+    if (report <= 2) { int fd = fcntl(report, F_DUPFD, 3); close(report); report = fd; }
     BloodTrapHookSet set = (BloodTrapHookSet)dlsym(RTLD_DEFAULT, "blood_trap_hook_set");
 #endif
     if (!set) { put(report, "lookup failed\n", 14); return; }
