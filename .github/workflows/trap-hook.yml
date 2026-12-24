@@ -32,9 +32,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Install lld
+      # Blood's live IR tests judge with clang-23 on Linux.
+      - name: Install clang-23 and lld
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends lld
+        uses: ./.github/actions/install-clang-23
+        with:
+          packages: clang-23 lld-23 lld
       - name: Fetch the pinned seed
         env:
           GH_TOKEN: ${{ github.token }}
