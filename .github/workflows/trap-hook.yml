@@ -22,7 +22,7 @@ jobs:
           - os: ubuntu-24.04
             seed: linux-x86_64
             dev: ""
-          - os: macos-latest
+          - os: macos-15
             seed: macos-arm64
             dev: "--dev"
     runs-on: ${{ matrix.os }}
@@ -95,60 +95,58 @@ jobs:
             ${{ runner.temp }}/app/*.txt
             ${{ runner.temp }}/app/*.err
 
-  # The pinned seed has no Windows build, so Linux writes trap.exe's IR and Windows links it.
-  windows-ir:
-    name: windows IR
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Fetch the pinned seed
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/release/seed.sh linux-x86_64
-      - name: Seed builds this branch's compiler, which emits trap.exe's IR
-        run: |
-          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/ws"
-          (cd "$RUNNER_TEMP/ws" && blood build blood.drive.main -o "$RUNNER_TEMP/blood")
-          "$RUNNER_TEMP/blood" build --std-store "$RUNNER_TEMP/std-store"
-          cd .github/trap-hook
-          BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
-          cp nostderr.c "$RUNNER_TEMP/ir-win/"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ir-win
-          path: ${{ runner.temp }}/ir-win
-          retention-days: 1
-
+  # Windows builds this branch's compiler natively, seeded by the published v0.0.21 Windows compiler
+  # (the pinned seed has none), so trap.exe keeps its source locations.
   windows:
-    name: windows-latest
-    needs: windows-ir
-    runs-on: windows-latest
-    timeout-minutes: 30
+    name: windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 150
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          name: ir-win
-          path: ir-win
-      - name: Enter the MSVC environment
+          persist-credentials: false
+      - name: Enter the MSVC environment and put LLVM on PATH
         run: |
           $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
           Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
           foreach ($v in "INCLUDE", "LIB", "LIBPATH", "PATH") { "$v=$([Environment]::GetEnvironmentVariable($v))" >> $env:GITHUB_ENV }
-      - name: Link trap.exe and nostderr.exe with clang
+          clang --version
+      - name: Install the v0.0.21 Windows compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          pwsh -File ir-win\bootstrap.ps1
-          if ($LASTEXITCODE -ne 0) { throw "bootstrap failed" }
-          Copy-Item ir-win\blood0.exe trap.exe
-          clang -O1 ir-win\nostderr.c -o nostderr.exe
+          gh release download v0.0.21 -R anomalyco/blood -p blood-0.0.21-windows-x86_64.zip -p SHA256SUMS.txt -D seed
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath seed\blood-0.0.21-windows-x86_64.zip -ChecksumsPath seed\SHA256SUMS.txt -InstallRoot "$env:RUNNER_TEMP\seed" -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Seed builds this branch's compiler and its std-store
+        run: |
+          & "$env:RUNNER_TEMP\seed\bin\blood.exe" build blood.drive.main -o "$env:RUNNER_TEMP\blood.exe"
+          if ($LASTEXITCODE -ne 0) { throw "compiler build failed" }
+          & "$env:RUNNER_TEMP\blood.exe" build --std-store "$env:RUNNER_TEMP\std-store"
+          if ($LASTEXITCODE -ne 0) { throw "std-store build failed" }
+          & "$env:RUNNER_TEMP\blood.exe" --version
+      - name: Build trap.exe and nostderr.exe
+        run: |
+          Copy-Item -Recurse .github\trap-hook "$env:RUNNER_TEMP\app"
+          Set-Location "$env:RUNNER_TEMP\app"
+          $env:BLOOD_STD_STORE = "$env:RUNNER_TEMP\std-store"
+          & "$env:RUNNER_TEMP\blood.exe" build trapped.main -o trap.exe
+          if ($LASTEXITCODE -ne 0) { throw "trap.exe build failed" }
+          clang -O1 nostderr.c -o nostderr.exe
           if ($LASTEXITCODE -ne 0) { throw "nostderr build failed" }
       - name: trap.exe 9 with no stderr handle, setter found with GetProcAddress
+        working-directory: ${{ runner.temp }}/app
         run: |
           $env:TRAP_REPORT = "$PWD\closed.txt"
           .\nostderr.exe .\trap.exe 9
@@ -157,8 +155,10 @@ jobs:
           if ($rc -ne 101) { throw "exit $rc" }
           $lines = @(Get-Content closed.txt)
           if ($lines.Count -ne 1) { throw "$($lines.Count) records" }
-          if ($lines[0] -notmatch 'kind=4 kind_name=bounds_check function=trapped:trapped.pick location=.* stderr=none') { throw "wrong record" }
+          if ($lines[0] -notmatch "kind=4 kind_name=bounds_check function=trapped:trapped.pick location=main.blood:3 stderr=none") { throw "wrong record" }
+          exit 0
       - name: trap.exe 9, hook after the backtrace
+        working-directory: ${{ runner.temp }}/app
         run: |
           $env:TRAP_REPORT = "$PWD\order.txt"
           cmd /c ".\trap.exe 9 2> order.err"
@@ -166,9 +166,11 @@ jobs:
           Get-Content order.err, order.txt
           if ($rc -ne 101) { throw "exit $rc" }
           $err = @(Get-Content order.err)
-          if (-not ($err -match '^backtrace:')) { throw "no backtrace" }
-          if ($err[-1] -ne 'hook ran') { throw "hook did not run last" }
+          if (-not ($err -match "^backtrace:")) { throw "no backtrace" }
+          if ($err[-1] -ne "hook ran") { throw "hook did not run last" }
+          exit 0
       - name: trap.exe 9 threads, one record
+        working-directory: ${{ runner.temp }}/app
         run: |
           foreach ($i in 1..6) {
             Remove-Item threads.txt -ErrorAction SilentlyContinue
@@ -179,12 +181,13 @@ jobs:
             if ($rc -ne 101) { throw "exit $rc" }
             $lines = @(Get-Content threads.txt)
             if ($lines.Count -ne 1) { throw "$($lines.Count) records" }
-            if ($lines[0] -notmatch 'kind_name=bounds_check function=trapped:trapped.pick') { throw "wrong record" }
+            if ($lines[0] -notmatch "kind_name=bounds_check function=trapped:trapped.pick location=main.blood:3") { throw "wrong record" }
           }
+          exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: reports-windows-latest
+          name: reports-windows-2025
           path: |
-            *.txt
-            *.err
+            ${{ runner.temp }}/app/*.txt
+            ${{ runner.temp }}/app/*.err
