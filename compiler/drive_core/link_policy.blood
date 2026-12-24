@@ -1310,6 +1310,8 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             if kind is LinkKind.Executable || kind is LinkKind.HostExport {
                 out.push(WINDOWS_STACK_RESERVE_FLAG.clone())
             }
+            // `GetProcAddress(GetModuleHandleW(NULL), ...)` finds the trap hook setter.
+            if kind is LinkKind.Executable { out.push("-Wl,/EXPORT:${compiler.TRAP_HOOK_SET_SYM},/NOIMPLIB") }
             if release {
                 if skip_gc { out.push("-Wl,/OPT:NOREF") } else { out.push("-Wl,/OPT:REF") }
                 out.push("-Wl,/OPT:SAFEICF")
@@ -1566,9 +1568,8 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
     }
 
     match plan.kind {
-        // A crash reporter that is optional about traps looks `blood_trap_hook_set` up with `dlsym`;
-        // GNU ld before 2.35 has no `--export-dynamic-symbol`, so only an lld link names it.
-        LinkKind.Executable => if fmt is compiler.ObjFormat.Elf && !(lld is LinkLld.Absent) { out.push("-Wl,--export-dynamic-symbol=${compiler.TRAP_HOOK_SET_SYM}") }
+        // A crash reporter that is optional about traps looks `blood_trap_hook_set` up with `dlsym`.
+        LinkKind.Executable => if fmt is compiler.ObjFormat.Elf { out.push("-Wl,--export-dynamic-symbol=${compiler.TRAP_HOOK_SET_SYM}") }
         LinkKind.HostExport => match fmt {
             compiler.ObjFormat.MachO => out.push("-Wl,-export_dynamic")
             compiler.ObjFormat.Elf => out.push("-Wl,--export-dynamic")

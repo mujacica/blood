@@ -1118,7 +1118,8 @@ test "D2: complete argv and response-file matrix across ELF, Mach-O, COFF, frees
             assert link_argv(win_exe, LinkInputs {}, "r.rsp", "dist/.s/app.exe", LinkLld.Absent) == [
                 "@r.rsp", "-o", "dist/.s/app.exe", "--target=x86_64-pc-windows-msvc",
                 "-fms-runtime-lib=dll", "-fuse-ld=lld", "-Wl,/Brepro", "-Wl,/NODEFAULTLIB:libcmt",
-                "-Wl,/STACK:8388608", "-Wl,/OPT:NOREF", "-Wl,/INCREMENTAL:NO", "-Wl,/DEBUG:NONE",
+                "-Wl,/STACK:8388608", "-Wl,/EXPORT:blood_trap_hook_set,/NOIMPLIB",
+                "-Wl,/OPT:NOREF", "-Wl,/INCREMENTAL:NO", "-Wl,/DEBUG:NONE",
                 "-Wl,/MANIFEST:NO",
                 "-lkernel32", "-lsynchronization", "-lbcrypt", "-lws2_32",
                 "-llegacy_stdio_definitions", "-lmsvcrt", "-lucrt", "-lvcruntime",
@@ -1128,7 +1129,8 @@ test "D2: complete argv and response-file matrix across ELF, Mach-O, COFF, frees
         assert link_argv(win_arm_rel, LinkInputs {}, "r.rsp", "dist/.s/app.exe", LinkLld.Absent) == [
             "@r.rsp", "-o", "dist/.s/app.exe", "--target=aarch64-pc-windows-msvc",
             "-fms-runtime-lib=dll", "-fuse-ld=lld", "-Wl,/Brepro", "-Wl,/NODEFAULTLIB:libcmt",
-            "-Wl,/STACK:8388608", "-Wl,/OPT:REF", "-Wl,/OPT:SAFEICF", "-Wl,/DEBUG:NONE",
+            "-Wl,/STACK:8388608", "-Wl,/EXPORT:blood_trap_hook_set,/NOIMPLIB",
+            "-Wl,/OPT:REF", "-Wl,/OPT:SAFEICF", "-Wl,/DEBUG:NONE",
             "-Wl,/MANIFEST:NO",
             "-lkernel32", "-lsynchronization", "-lbcrypt", "-lws2_32",
             "-llegacy_stdio_definitions", "-lmsvcrt", "-lucrt", "-lvcruntime",
