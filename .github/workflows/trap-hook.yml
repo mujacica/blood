@@ -60,6 +60,10 @@ jobs:
           cp -R .github/trap-hook "$RUNNER_TEMP/app"
           cd "$RUNNER_TEMP/app"
           BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main -o trap
+      - name: trap exports blood_trap_hook_set
+        run: |
+          cd "$RUNNER_TEMP/app"
+          if [ "$RUNNER_OS" = macOS ]; then nm -gU trap | grep -E ' T _blood_trap_hook_set$'; else nm -D --defined-only trap | grep -E ' T blood_trap_hook_set$'; fi
       - name: trap 9, stderr closed, setter found with dlsym
         run: |
           cd "$RUNNER_TEMP/app"
