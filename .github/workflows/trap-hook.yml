@@ -146,7 +146,7 @@ jobs:
           pwsh -File ir-win\bootstrap.ps1
           if ($LASTEXITCODE -ne 0) { throw "bootstrap failed" }
           Copy-Item ir-win\blood0.exe trap.exe
-          clang -O1 -fms-runtime-lib=dll ir-win\nostderr.c -o nostderr.exe
+          clang -O1 ir-win\nostderr.c -o nostderr.exe
           if ($LASTEXITCODE -ne 0) { throw "nostderr build failed" }
       - name: trap.exe 9 with no stderr handle, setter found with GetProcAddress
         run: |
