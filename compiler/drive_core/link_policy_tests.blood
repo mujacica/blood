@@ -1016,6 +1016,7 @@ test "D2: complete argv and response-file matrix across ELF, Mach-O, COFF, frees
                 "-fuse-ld=lld-23", "-Wl,--no-dependent-libraries", "-Wl,--gc-sections",
                 "-Wl,--build-id=none", "-Wl,-z,relro,-z,now",
                 "-Wl,--push-state", "-Wl,--as-needed", "-lm", "-ldl", "-lpthread", "-Wl,--pop-state",
+                "-Wl,--export-dynamic-symbol=blood_trap_hook_set",
                 "-L/opt/lib", "-lz", "-Wl,--custom-flag",
             ]
         }
@@ -1026,6 +1027,7 @@ test "D2: complete argv and response-file matrix across ELF, Mach-O, COFF, frees
             "-Wl,--build-id=none", "-Wl,-z,relro,-z,now",
             "-Wl,--push-state", "-Wl,--as-needed", "-lm", "-ldl", "-lpthread", "-Wl,--pop-state",
             "-Wl,--icf=safe", "-Wl,-z,nopack-relative-relocs", "-Wl,-s",
+            "-Wl,--export-dynamic-symbol=blood_trap_hook_set",
         ]
         let musl_rel_exe = LinkPlan { objects: ["a.o"], out_path: "dist/app", purpose: EmitPurpose.Release, target: LINUX_X64_MUSL, kind: LinkKind.Executable }
         assert link_argv(musl_rel_exe, LinkInputs {}, "r.rsp", "r.tmp", lld23.clone()) == [
@@ -1034,6 +1036,7 @@ test "D2: complete argv and response-file matrix across ELF, Mach-O, COFF, frees
             "-Wl,--build-id=none", "-Wl,-z,relro,-z,now",
             "-Wl,--push-state", "-Wl,--as-needed", "-lm", "-Wl,--pop-state",
             "-Wl,--icf=safe", "-Wl,-z,nopack-relative-relocs", "-Wl,-s",
+            "-Wl,--export-dynamic-symbol=blood_trap_hook_set",
         ]
         let elf_host_exp = LinkPlan { objects: ["a.o"], out_path: "dist/host", purpose: EmitPurpose.Release, target: LINUX_X64, kind: LinkKind.HostExport }
         assert link_argv(elf_host_exp, LinkInputs {}, "r.rsp", "r.tmp", lld23.clone()) == [

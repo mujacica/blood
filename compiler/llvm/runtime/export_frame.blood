@@ -226,14 +226,13 @@ priv fn write_scope_unwind(mut out: str, link: str, target: LlvmTarget) {
 }
 
 /// Each includes the trailing `"\n"` from [[base_c_decl_line]].
-priv const DECL_FUTEX_SYSCALL_LINE: str = base_c_decl_line("syscall", PtrWidth.B64)
 priv const DECL_FUTEX_ULOCK_WAKE_LINE: str = base_c_decl_line("__ulock_wake", PtrWidth.B64)
 priv const DECL_FUTEX_WAKE_BY_ADDRESS_ALL_LINE: str = base_c_decl_line("WakeByAddressAll", PtrWidth.B64)
 
 /// `@__blood_futex_wake_all`'s Linux/Android `SYS_futex` declaration and helper. `nr` is the
 /// target's `SYS_futex` number: `98` asm-generic (AArch64 Linux and Android) and `202` x86-64.
 priv fn push_futex_syscall_wake_all(mut out: str, nr: str) {
-    out.push(DECL_FUTEX_SYSCALL_LINE)
+    ensure_rt_decl(mut out, "@syscall", base_c_decl_for("syscall", PtrWidth.B64))
     out.push("\ndefine internal void @__blood_futex_wake_all(i64 %a) cold noinline #0 {\nentry:\n  %r = call i64 (i64, ...) @syscall(i64 $nr, i64 %a, i32 129, i32 2147483647, i64 0, i64 0, i32 0)\n  ret void\n}\n\n")
 }
 

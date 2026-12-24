@@ -1566,7 +1566,9 @@ pub fn link_argv_with_ver(plan: LinkPlan, inputs: LinkInputs, rsp: str, tmp: str
     }
 
     match plan.kind {
-        LinkKind.Executable => ()
+        // A crash reporter that is optional about traps looks `blood_trap_hook_set` up with `dlsym`;
+        // GNU ld before 2.35 has no `--export-dynamic-symbol`, so only an lld link names it.
+        LinkKind.Executable => if fmt is compiler.ObjFormat.Elf && !(lld is LinkLld.Absent) { out.push("-Wl,--export-dynamic-symbol=${compiler.TRAP_HOOK_SET_SYM}") }
         LinkKind.HostExport => match fmt {
             compiler.ObjFormat.MachO => out.push("-Wl,-export_dynamic")
             compiler.ObjFormat.Elf => out.push("-Wl,--export-dynamic")
