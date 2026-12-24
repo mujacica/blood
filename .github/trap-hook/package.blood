@@ -1,0 +1,8 @@
+Package {
+    name: "trapped"
+    entry: "trapped.main"
+    ffi: Ffi {
+        symbols: ["blood_trap_hook_set"]
+        common: Link { c_sources: ["hook.c"] }
+    }
+}

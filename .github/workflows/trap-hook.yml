@@ -1,0 +1,169 @@
+# Proof for anomalyco/blood#3904 and #3082: this branch's compiler builds #3082's program with a C
+# trap hook, and each system shows one bounds_check record naming trapped.pick and exit 101 with
+# stderr closed, the hook after the backtrace, and one record when two threads trap at once.
+name: Trap hook
+
+on:
+  push:
+    branches: [sentry/trap-hook-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            seed: linux-x86_64
+            dev: ""
+          - os: macos-latest
+            seed: macos-arm64
+            dev: "--dev"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install lld
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends lld
+      - name: Fetch the pinned seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/seed.sh ${{ matrix.seed }}
+      - name: Seed builds this branch's compiler
+        run: |
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/ws"
+          (cd "$RUNNER_TEMP/ws" && blood build ${{ matrix.dev }} blood.drive.main -o "$RUNNER_TEMP/blood")
+          "$RUNNER_TEMP/blood" build --std-store "$RUNNER_TEMP/std-store"
+          "$RUNNER_TEMP/blood" --version
+      - name: Check, lint and test the changed compiler files
+        run: |
+          B="$RUNNER_TEMP/blood"
+          "$B" check compiler/llvm/ compiler/drive_core/
+          "$B" lint compiler/llvm/llvm_rt_prelude.blood compiler/llvm/runtime/export_frame.blood compiler/drive_core/link_policy.blood
+          "$B" test compiler/llvm/llvm_traps_tests.blood compiler/llvm/llvm_unit_tests.blood compiler/drive_core/link_policy_tests.blood
+      - name: Build trap
+        run: |
+          cp -R .github/trap-hook "$RUNNER_TEMP/app"
+          cd "$RUNNER_TEMP/app"
+          BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main -o trap
+      - name: Emit trap's Windows IR
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP/app"
+          BLOOD_STD_STORE="$RUNNER_TEMP/std-store" "$RUNNER_TEMP/blood" build trapped.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
+          cp nostderr.c "$RUNNER_TEMP/ir-win/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Linux'
+        with:
+          name: ir-win
+          path: ${{ runner.temp }}/ir-win
+          retention-days: 1
+      - name: trap 9, stderr closed
+        run: |
+          cd "$RUNNER_TEMP/app"
+          rc=0; TRAP_REPORT=closed.txt ./trap 9 2>&- || rc=$?
+          cat closed.txt
+          test "$rc" -eq 101
+          test "$(wc -l < closed.txt)" -eq 1
+          grep -q 'kind=4 kind_name=bounds_check function=trapped:trapped.pick location=main.blood:3 stderr=none' closed.txt
+      - name: trap 9, hook after the backtrace
+        run: |
+          cd "$RUNNER_TEMP/app"
+          rc=0; TRAP_REPORT=order.txt ./trap 9 2> order.err || rc=$?
+          cat order.err order.txt
+          test "$rc" -eq 101
+          grep -q '^backtrace:' order.err
+          test "$(tail -n 1 order.err)" = "hook ran"
+      - name: trap 9 threads, one record
+        run: |
+          cd "$RUNNER_TEMP/app"
+          for i in 1 2 3 4 5 6; do
+            rm -f threads.txt
+            rc=0; TRAP_REPORT=threads.txt ./trap 9 threads 2> threads.err || rc=$?
+            cat threads.txt
+            test "$rc" -eq 101
+            test "$(wc -l < threads.txt)" -eq 1
+            grep -q 'kind_name=bounds_check function=trapped:trapped.pick' threads.txt
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/app/*.txt
+            ${{ runner.temp }}/app/*.err
+
+  windows:
+    name: windows-latest
+    needs: posix
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ir-win
+          path: ir-win
+      - name: Enter the MSVC environment
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "PATH") { "$v=$([Environment]::GetEnvironmentVariable($v))" >> $env:GITHUB_ENV }
+      - name: Link trap.exe and nostderr.exe with clang
+        run: |
+          pwsh -File ir-win\bootstrap.ps1
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap failed" }
+          Copy-Item ir-win\blood0.exe trap.exe
+          clang -O1 -fms-runtime-lib=dll ir-win\nostderr.c -o nostderr.exe
+          if ($LASTEXITCODE -ne 0) { throw "nostderr build failed" }
+      - name: trap.exe 9 with no stderr handle
+        run: |
+          $env:TRAP_REPORT = "$PWD\closed.txt"
+          .\nostderr.exe .\trap.exe 9
+          $rc = $LASTEXITCODE
+          Get-Content closed.txt
+          if ($rc -ne 101) { throw "exit $rc" }
+          $lines = @(Get-Content closed.txt)
+          if ($lines.Count -ne 1) { throw "$($lines.Count) records" }
+          if ($lines[0] -notmatch 'kind=4 kind_name=bounds_check function=trapped:trapped.pick location=main.blood:3 stderr=none') { throw "wrong record" }
+      - name: trap.exe 9, hook after the backtrace
+        run: |
+          $env:TRAP_REPORT = "$PWD\order.txt"
+          cmd /c ".\trap.exe 9 2> order.err"
+          $rc = $LASTEXITCODE
+          Get-Content order.err, order.txt
+          if ($rc -ne 101) { throw "exit $rc" }
+          $err = @(Get-Content order.err)
+          if (-not ($err -match '^backtrace:')) { throw "no backtrace" }
+          if ($err[-1] -ne 'hook ran') { throw "hook did not run last" }
+      - name: trap.exe 9 threads, one record
+        run: |
+          foreach ($i in 1..6) {
+            Remove-Item threads.txt -ErrorAction SilentlyContinue
+            $env:TRAP_REPORT = "$PWD\threads.txt"
+            cmd /c ".\trap.exe 9 threads 2> threads.err"
+            $rc = $LASTEXITCODE
+            Get-Content threads.txt
+            if ($rc -ne 101) { throw "exit $rc" }
+            $lines = @(Get-Content threads.txt)
+            if ($lines.Count -ne 1) { throw "$($lines.Count) records" }
+            if ($lines[0] -notmatch 'kind_name=bounds_check function=trapped:trapped.pick') { throw "wrong record" }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: reports-windows-latest
+          path: |
+            *.txt
+            *.err

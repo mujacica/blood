@@ -1,0 +1,26 @@
+namespace trapped
+
+fn pick(xs: [u64], i: u64) -> u64 { xs[i] }
+
+fn work(i: u64) -> u64 {
+    let xs: [u64; 3] = [1, 2, 3]
+    pick(xs, i)
+}
+
+/// #3082's repro; `trap 9 threads` traps on two pool workers at once.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let xs: [u64; 3] = [1, 2, 3]
+    let at = std.num.parse_u64(std.sys.Env.arg(0) ?? "0") ?? 0
+    if (std.sys.Env.arg(1) ?? "") == "threads" {
+        let sum: u64 = provide { std.sys.Host, std.tasks.PoolTasks } {
+            scope {
+                let a = fork { work(at) }
+                let b = fork { work(at) }
+                a.join_ok() + b.join_ok()
+            }
+        }
+        std.sys.Stdio.eprintln("value $sum")
+    }
+    std.sys.Stdio.eprintln("value ${pick(xs, at)}")
+    0
+}
