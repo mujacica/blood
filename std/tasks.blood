@@ -2659,6 +2659,8 @@ pub fn parallel_for(workers: u64, f: |u64| -> () from {}) needs { Tasks } {
         let lo = par_split(workers, runs, r)
         let hi = par_split(workers, runs, r + 1u64)
         let bit = 1u64 << r
+        // Counted before the branch: run 0 never forks, so it takes no path.
+        let path = if r == 0u64 { 0u64 } else { task_path_fork() }
         if r == 0u64 {
             if cell_claim_bit_at(started_at, bit) {
                 let local = Tasks.scope_enter(dispatch, .None)
@@ -2668,7 +2670,6 @@ pub fn parallel_for(workers: u64, f: |u64| -> () from {}) needs { Tasks } {
                 for i in lo..hi { f(i) }
             }
         } else {
-            let path = task_path_fork()
             task_forget(Tasks.fork(frame, || -> () {
                 let path_mark = task_path_enter(path)
                 defer task_path_leave(path_mark)
@@ -2743,6 +2744,8 @@ pub fn run_workers<T>(workers: u64, run_one: |u64| -> T from {}) -> Vec<T> needs
         let lo = par_split(workers, runs, r)
         let hi = par_split(workers, runs, r + 1u64)
         let bit = 1u64 << r
+        // Counted before the branch: run 0 never forks, so it takes no path.
+        let path = if r == 0u64 { 0u64 } else { task_path_fork() }
         if r == 0u64 {
             if cell_claim_bit_at(started_at, bit) {
                 defer { let _ = cell_claim_bit_at(done_at, bit) }
@@ -2757,7 +2760,6 @@ pub fn run_workers<T>(workers: u64, run_one: |u64| -> T from {}) -> Vec<T> needs
                 }
             }
         } else {
-            let path = task_path_fork()
             task_forget(Tasks.fork(frame, || -> () {
                 let path_mark = task_path_enter(path)
                 defer task_path_leave(path_mark)

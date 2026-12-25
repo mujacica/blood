@@ -1,0 +1,63 @@
+/// End-to-end proof that `std.tasks.task_path` names the tasks a package outside `std` forks.
+/// The package is an embedded source fixture compiled by this checkout's driver against this
+/// checkout's `std/`, so it resolves the way any user package does: only the names it binds,
+/// plus `blood.resolve.implicit_std_names()`.
+namespace blood.drive;
+
+priv fn tp_scratch() -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let tmp: str = provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? ""
+    let parent: str = if tmp != "" { tmp } else { "/tmp" }
+    std.os.temp_dir(parent, "task-path-e2e")?
+}
+
+priv fn tp_write(path: str, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let bytes = std.bytes.of_str(text)
+    std.os.replace_file(path, bytes.view_of(), std.os.Durability.RenameOnly)?
+}
+
+priv const TASK_PATH_APP_SRC: str = """
+namespace tp_e2e;
+
+/// The root's path and its two forks' paths.
+fn forked() -> Vec<u64> needs { std.tasks.Tasks } {
+    let root = std.tasks.task_path()
+    scope {
+        let a = fork { std.tasks.task_path() }
+        let b = fork { std.tasks.task_path() }
+        [root, a.join_ok(), b.join_ok()]
+    }
+}
+
+/// Every path in `ps` but the first is non-zero, and no two are equal.
+fn distinct_forks(ps: Vec<u64>) -> bool {
+    for i in 1u64..ps.len() {
+        if ps[i] == 0u64 { return false }
+        for j in (i + 1u64)..ps.len() { if ps[i] == ps[j] { return false } }
+    }
+    true
+}
+
+test "task_path: a package's own fork { .. } gives its tasks distinct paths" {
+    let det = provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { forked() }
+    let pool = provide { std.tasks.Tasks = std.tasks.PoolTasks } { forked() }
+    assert det[0] == 0u64 && distinct_forks(det)
+    for i in 0u64..det.len() { assert det[i] == pool[i] }
+}
+"""
+
+test "drive e2e: task_path names a package's forked tasks" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        blood.dev_x64.enable_test_host_override()
+        let dir = tp_scratch()?
+        defer { std.os.remove_all(dir) ?? () }
+        std.os.mkdir_all("$dir/src")?
+        let (std_lib, std_id, std_mounted) = drive_stage_std(dir)?
+        tp_write("$dir/workspace.blood", if std_mounted { "Workspace { members: [\".\"] }\n" } else { "Workspace { members: [\".\", \"std\"] }\n" })?
+        tp_write("$dir/package.blood", "Package {\n    name: \"tp_e2e\"\n    src: \"src\"\n}\n")?
+        tp_write("$dir/src/app_tests.blood", TASK_PATH_APP_SRC)?
+        let inv = parse_args(["test", "src/app_tests.blood"], "$dir/db", blood.diag.RenderFormat.Compact)?
+        let rep = tgt_run_with_std(inv, dir, mut std_lib, std_id)?
+        if rep.code != 0u8 { std.os.eprint("task_path rep: ${rep.text}")? }
+        assert rep.code == 0u8
+    }
+}

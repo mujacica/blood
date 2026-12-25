@@ -65,6 +65,7 @@ pub fn implicit_std_names() -> Vec<str> {
         "std.ffi.cstr_static",
         "std.test.Asserts", "std.test.expect_at", "std.test.fail_msg_tag", "std.test.assert_msg_tag",
         "std.time.Duration", "std.tasks.Timeout", "std.tasks.CancelToken.wait_timeout",
+        "std.tasks.task_path_fork", "std.tasks.task_path_enter", "std.tasks.task_path_leave",
         "std.dbg", "std.dbg_site",
     ]
     for name in move prop_std_names() { out.push(move name) }

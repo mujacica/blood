@@ -13,6 +13,9 @@ priv fn task_path_pair() -> (u64, u64, u64) needs { Tasks } {
 
 /// The root's path, its two forks' paths and the paths of the first fork's two forks.
 priv fn task_path_tree() -> Vec<u64> needs { Tasks } {
+    // A fresh root, so a tree's forks count from 0 whatever this task forked before.
+    let mark = task_path_enter(0u64)
+    defer task_path_leave(mark)
     let root = task_path()
     let (a, b, a0, a1): (u64, u64, u64, u64) = scope {
         let ta = fork { task_path_pair() }
@@ -40,6 +43,8 @@ test "task_path: a second run of the same tree gives the same paths" {
 
 /// The path each of `parallel_for(3)`'s indices ran under.
 priv fn task_path_workers() -> Vec<u64> needs { Tasks } {
+    let mark = task_path_enter(0u64)
+    defer task_path_leave(mark)
     let seen = ParCounts64 { raw: [0u64; 64] }
     let at = par_counts_addr(seen)
     parallel_for(3u64, |i: u64| -> () { std.rt.atomic_store_at<u64>(at + i * 8u64, task_path(), std.sync.Ordering.Release) })
