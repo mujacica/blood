@@ -1,0 +1,93 @@
+# Proof for std.tasks.task_path: this branch's compiler builds itself and runs the task path tests
+# on Linux, macOS and Windows.
+name: Task path
+
+on:
+  push:
+    branches: [sentry/task-path-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            seed: linux-x86_64
+            dev: ""
+          - os: macos-15
+            seed: macos-arm64
+            dev: "--dev"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install clang-23 and lld
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-clang-23
+        with:
+          packages: clang-23 lld-23 lld
+      - name: Fetch the pinned seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/seed.sh ${{ matrix.seed }}
+      - name: Seed builds this branch's compiler
+        run: |
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/ws"
+          (cd "$RUNNER_TEMP/ws" && blood build ${{ matrix.dev }} blood.drive.main -o "$RUNNER_TEMP/blood")
+          "$RUNNER_TEMP/blood" --version
+      - name: Check and test the changed files
+        run: |
+          B="$RUNNER_TEMP/blood"
+          "$B" check std/tasks.blood std/rt/mem.blood std/task_path_tests.blood compiler/resolve/
+          "$B" test std/task_path_tests.blood std/tasks_det_tests.blood std/rt/interrupt_tests.blood compiler/resolve/control_tests.blood compiler/check/conc_tests.blood
+
+  windows:
+    name: windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Enter the MSVC environment and put LLVM on PATH
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "PATH") { "$v=$([Environment]::GetEnvironmentVariable($v))" >> $env:GITHUB_ENV }
+          clang --version
+      - name: Install the v0.0.21 Windows compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.0.21 -R anomalyco/blood -p blood-0.0.21-windows-x86_64.zip -p SHA256SUMS.txt -D seed
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath seed\blood-0.0.21-windows-x86_64.zip -ChecksumsPath seed\SHA256SUMS.txt -InstallRoot "$env:RUNNER_TEMP\seed" -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Seed builds this branch's compiler
+        run: |
+          & "$env:RUNNER_TEMP\seed\bin\blood.exe" build blood.drive.main -o "$env:RUNNER_TEMP\blood.exe"
+          if ($LASTEXITCODE -ne 0) { throw "compiler build failed" }
+          & "$env:RUNNER_TEMP\blood.exe" --version
+      - name: Test the task path
+        run: |
+          & "$env:RUNNER_TEMP\blood.exe" test std/task_path_tests.blood
+          if ($LASTEXITCODE -ne 0) { throw "task path tests failed" }
