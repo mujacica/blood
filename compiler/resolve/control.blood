@@ -203,13 +203,13 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
 /// `{ let p = task_path_fork(); fork { let s = task_path_enter(p); defer task_path_leave(s); body } }`,
 /// the helpers in `std.tasks`. A definition resolved without them (a fixture with no std) forks plain.
 priv fn control_fork(mut c: Ctx, scope: Scope, body: blood.SurfaceExprId, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
-    let helpers = try {
+    let helpers: Option<(Meaning, Meaning, Meaning)> = try {
         Option.Some((
             lookup_dotted_mut(mut c, "std.tasks.task_path_fork", span)?,
             lookup_dotted_mut(mut c, "std.tasks.task_path_enter", span)?,
             lookup_dotted_mut(mut c, "std.tasks.task_path_leave", span)?,
         ))
-    } catch { _ => Option.None }
+    } catch { blood.Rejected { .. } => Option<(Meaning, Meaning, Meaning)>.None, _ => ? }
     let .Some((m_fork, m_enter, m_leave)) = helpers else {
         let id = reserve_expr(mut c)
         let bd = expr(mut c, scope, body)?

@@ -1,19 +1,21 @@
 /// `task_path`: the same fork tree names the same tasks under every `Tasks` layer.
 namespace std.tasks;
 
+/// This task's path and the paths of its two forks.
+priv fn task_path_pair() -> (u64, u64, u64) needs { Tasks } {
+    let mine = task_path()
+    scope {
+        let tx = fork { task_path() }
+        let ty = fork { task_path() }
+        (mine, tx.join_ok(), ty.join_ok())
+    }
+}
+
 /// The root's path, its two forks' paths and the paths of the first fork's two forks.
 priv fn task_path_tree() -> Vec<u64> needs { Tasks } {
     let root = task_path()
     let (a, b, a0, a1): (u64, u64, u64, u64) = scope {
-        let ta = fork {
-            let mine = task_path()
-            let (x, y) = scope {
-                let tx = fork { task_path() }
-                let ty = fork { task_path() }
-                (tx.join_ok(), ty.join_ok())
-            }
-            (mine, x, y)
-        }
+        let ta = fork { task_path_pair() }
         let tb = fork { task_path() }
         let (mine, x, y) = ta.join_ok()
         (mine, tb.join_ok(), x, y)
