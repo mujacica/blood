@@ -20,6 +20,9 @@ namespace tp_e2e;
 
 /// The root's path, its two forks' paths and its two `all` arms' paths.
 fn forked() -> Vec<u64> needs { std.tasks.Tasks } {
+    // A fresh root, so each run's forks count from 0.
+    let mark = std.tasks.task_path_enter(0u64)
+    defer std.tasks.task_path_leave(mark)
     let root = std.tasks.task_path()
     scope {
         let a = fork { std.tasks.task_path() }
@@ -46,6 +49,7 @@ test "task_path: a package's own fork { .. } gives its tasks distinct paths" {
 }
 """
 
+@timeout(secs: 240)
 test "drive e2e: task_path names a package's forked tasks" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         blood.dev_x64.enable_test_host_override()
