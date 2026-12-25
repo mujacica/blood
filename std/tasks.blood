@@ -2530,7 +2530,10 @@ pub fn par_map<T: ?Discard, U>(items: [T], f: |T| -> U from {}) -> Vec<U> needs 
         let run = items[lo..par_split(n, runs, r + 1u64)]
         let dst = base + lo * size
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             // Publish last: restoring context and unlinking the local hub still borrow the dispatch.
             defer { let _ = cell_claim_bit_at(done_at, bit) }
@@ -2618,7 +2621,10 @@ pub fn par_for<T>(items: [T], f: |T| -> () from {}) needs { Tasks } {
     for r in 0..runs {
         let run = items[par_split(n, runs, r)..par_split(n, runs, r + 1u64)]
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             let local = Tasks.scope_enter(dispatch, .None)
             defer par_scope_exit(local)
@@ -2662,7 +2668,10 @@ pub fn parallel_for(workers: u64, f: |u64| -> () from {}) needs { Tasks } {
                 for i in lo..hi { f(i) }
             }
         } else {
+            let path = task_path_fork()
             task_forget(Tasks.fork(frame, || -> () {
+                let path_mark = task_path_enter(path)
+                defer task_path_leave(path_mark)
                 if !cell_claim_bit_at(started_at, bit) { return }
                 let local = Tasks.scope_enter(dispatch, .None)
                 defer par_scope_exit(local)
@@ -2748,7 +2757,10 @@ pub fn run_workers<T>(workers: u64, run_one: |u64| -> T from {}) -> Vec<T> needs
                 }
             }
         } else {
+            let path = task_path_fork()
             task_forget(Tasks.fork(frame, || -> () {
+                let path_mark = task_path_enter(path)
+                defer task_path_leave(path_mark)
                 if !cell_claim_bit_at(started_at, bit) { return }
                 defer { let _ = cell_claim_bit_at(done_at, bit) }
                 let local = Tasks.scope_enter(dispatch, .None)
@@ -2878,7 +2890,10 @@ pub fn par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: |u
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             let local = Tasks.scope_enter(dispatch, .None)
             defer par_scope_exit(local)
@@ -3027,7 +3042,10 @@ priv fn par_tiles<T: std.Shareable, U: std.Portable>(items: [T], chunk_len: u64,
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             defer { let _ = std.rt.atomic_fetch_sub_at<u64>(pending_at, bit, std.sync.Ordering.AcqRel) }
             let local = Tasks.scope_enter(dispatch, .None)
@@ -3330,7 +3348,10 @@ pub fn for_n_bounded<T: std.Portable>(n: u64, max_concurrency: u64, f: |u64| -> 
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             defer { let _ = std.rt.atomic_fetch_sub_at<u64>(pending_at, bit, std.sync.Ordering.AcqRel) }
             let local = Tasks.scope_enter(dispatch, .None)
@@ -3433,7 +3454,10 @@ pub fn for_n_unordered(n: u64, max_concurrency: u64, f: |u64| -> () from {}) nee
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             defer { let _ = std.rt.atomic_fetch_sub_at<u64>(pending_at, bit, std.sync.Ordering.AcqRel) }
             let local = Tasks.scope_enter(dispatch, .None)
@@ -3534,7 +3558,10 @@ pub fn all_n<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64, f: 
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             defer { let _ = std.rt.atomic_fetch_sub_at<u64>(pending_at, bit, std.sync.Ordering.AcqRel) }
             let local = Tasks.scope_enter(dispatch, .None)
@@ -3734,7 +3761,10 @@ pub fn race_n_ok<T: std.Portable, E: std.Portable>(n: u64, max_concurrency: u64,
     let dispatch = Tasks.token(frame)
     for r in 0..workers {
         let bit = 1u64 << r
+        let path = task_path_fork()
         task_forget(Tasks.fork(frame, || -> () {
+            let path_mark = task_path_enter(path)
+            defer task_path_leave(path_mark)
             if !cell_claim_bit_at(started_at, bit) { return }
             defer { let _ = std.rt.atomic_fetch_sub_at<u64>(pending_at, bit, std.sync.Ordering.AcqRel) }
             let local = Tasks.scope_enter(dispatch, .None)
