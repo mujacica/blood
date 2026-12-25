@@ -1,0 +1,155 @@
+# Proof that `blood build` of terror/ichor@1d25343 (ichor.shell.main) with the published Blood
+# 0.0.22 gives byte-identical binaries: twice from one store, and once from a fresh copy of the
+# source in another directory with a fresh store, all with the same `-o` basename. A last build
+# under another basename shows which systems embed the output name (Mach-O LC_UUID and signature
+# identifier, PE version resource); it is reported, not required to match.
+name: Reproducible builds
+
+on:
+  push:
+    branches: [sentry/reproducible-builds]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  ICHOR_REV: 1d25343
+  BLOOD_TOOLCHAIN: local
+  BLOOD_TOOLCHAIN_AUTO: "0"
+
+jobs:
+  posix:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: linux-x86_64
+          - os: ubuntu-24.04-arm
+            asset: linux-arm64
+          - os: macos-15
+            asset: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Install clang and lld
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      - name: Fetch Blood ${{ env.BLOOD_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "blood-$BLOOD_VERSION-${{ matrix.asset }}.tar.gz" -p SHA256SUMS.txt
+          grep " blood-$BLOOD_VERSION-${{ matrix.asset }}.tar.gz\$" SHA256SUMS.txt | shasum -a 256 -c
+          tar xzf "blood-$BLOOD_VERSION-${{ matrix.asset }}.tar.gz"
+          echo "$RUNNER_TEMP/dl" >> "$GITHUB_PATH"
+      - name: Fetch Ichor ${{ env.ICHOR_REV }} into two directories
+        run: |
+          git clone -q https://github.com/terror/ichor.git "$RUNNER_TEMP/a/ichor"
+          git -C "$RUNNER_TEMP/a/ichor" checkout -q "$ICHOR_REV"
+          mkdir -p "$RUNNER_TEMP/b" && cp -R "$RUNNER_TEMP/a/ichor" "$RUNNER_TEMP/b/elsewhere"
+          rm -rf "$RUNNER_TEMP/b/elsewhere/.git"
+          blood --version
+      - name: Build four times
+        run: |
+          O="$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/a/ichor" && blood load . && blood build ichor.shell.main -o "$O/1/ichor"
+          blood build ichor.shell.main -o "$O/2/ichor"
+          blood build ichor.shell.main -o "$O/renamed/ichor2"
+          cd "$RUNNER_TEMP/b/elsewhere" && blood load . && blood build ichor.shell.main -o "$O/3/ichor"
+      - name: Same basename gives the same bytes
+        run: |
+          O="$RUNNER_TEMP/out"
+          shasum -a 256 "$O/1/ichor" "$O/2/ichor" "$O/3/ichor" "$O/renamed/ichor2" | tee "$O/sums.txt"
+          a=$(shasum -a 256 < "$O/1/ichor"); b=$(shasum -a 256 < "$O/2/ichor"); c=$(shasum -a 256 < "$O/3/ichor")
+          test "$a" = "$b" && test "$a" = "$c"
+          "$O/1/ichor" 2>&1 | head -1 || true
+      - name: What another basename changes (informational)
+        run: |
+          O="$RUNNER_TEMP/out"
+          cmp -l "$O/1/ichor" "$O/renamed/ichor2" | wc -l | sed 's/^/differing bytes: /' || true
+          if [ "$RUNNER_OS" = macOS ]; then
+            otool -l "$O/1/ichor" | grep uuid; otool -l "$O/renamed/ichor2" | grep uuid
+            cp "$O/1/ichor" s1; cp "$O/renamed/ichor2" s2
+            codesign --remove-signature s1; codesign --remove-signature s2
+            cmp -l s1 s2 | wc -l | sed 's/^/differing bytes without signatures: /' || true
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sums-${{ matrix.os }}
+          path: ${{ runner.temp }}/out/sums.txt
+
+  windows:
+    name: windows-2025
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Enter the MSVC environment and put LLVM on PATH
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "PATH") { "$v=$([Environment]::GetEnvironmentVariable($v))" >> $env:GITHUB_ENV }
+          clang --version
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$env:BLOOD_VERSION" -R anomalyco/blood -p "blood-$env:BLOOD_VERSION-windows-x86_64.zip" -p SHA256SUMS.txt -D dl
+          if ($LASTEXITCODE -ne 0) { throw "download failed" }
+          pwsh -NoProfile -File tools/install/install.ps1 -ArchivePath "dl\blood-$env:BLOOD_VERSION-windows-x86_64.zip" -ChecksumsPath dl\SHA256SUMS.txt -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate -SkipDoctor
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+      - name: Fetch Ichor ${{ env.ICHOR_REV }} into two directories
+        run: |
+          git clone -q https://github.com/terror/ichor.git "$env:RUNNER_TEMP\a\ichor"
+          git -C "$env:RUNNER_TEMP\a\ichor" checkout -q $env:ICHOR_REV
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\b" | Out-Null
+          Copy-Item -Recurse "$env:RUNNER_TEMP\a\ichor" "$env:RUNNER_TEMP\b\elsewhere"
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP\b\elsewhere\.git"
+          blood --version
+      - name: Build four times
+        run: |
+          $O = "$env:RUNNER_TEMP\out"
+          Set-Location "$env:RUNNER_TEMP\a\ichor"
+          blood load .; if ($LASTEXITCODE -ne 0) { throw "load a" }
+          blood build ichor.shell.main -o "$O\1\ichor.exe"; if ($LASTEXITCODE -ne 0) { throw "build 1" }
+          blood build ichor.shell.main -o "$O\2\ichor.exe"; if ($LASTEXITCODE -ne 0) { throw "build 2" }
+          blood build ichor.shell.main -o "$O\renamed\ichor2.exe"; if ($LASTEXITCODE -ne 0) { throw "build renamed" }
+          Set-Location "$env:RUNNER_TEMP\b\elsewhere"
+          blood load .; if ($LASTEXITCODE -ne 0) { throw "load b" }
+          blood build ichor.shell.main -o "$O\3\ichor.exe"; if ($LASTEXITCODE -ne 0) { throw "build 3" }
+      - name: Same basename gives the same bytes
+        run: |
+          $O = "$env:RUNNER_TEMP\out"
+          $h = @("1\ichor.exe", "2\ichor.exe", "3\ichor.exe", "renamed\ichor2.exe") | ForEach-Object { Get-FileHash -Algorithm SHA256 "$O\$_" }
+          $h | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" } | Tee-Object "$O\sums.txt"
+          if ($h[0].Hash -ne $h[1].Hash -or $h[0].Hash -ne $h[2].Hash) { throw "same-basename builds differ" }
+          if ($h[0].Hash -eq $h[3].Hash) { "renamed build is identical too" } else {
+            $a = [IO.File]::ReadAllBytes("$O\1\ichor.exe"); $b = [IO.File]::ReadAllBytes("$O\renamed\ichor2.exe")
+            $n = 0; for ($i = 0; $i -lt [Math]::Min($a.Length, $b.Length); $i++) { if ($a[$i] -ne $b[$i]) { $n++ } }
+            "renamed build: $n differing bytes, lengths $($a.Length) / $($b.Length)"
+          }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sums-windows-2025
+          path: ${{ runner.temp }}/out/sums.txt
