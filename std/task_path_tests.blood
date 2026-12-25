@@ -1,0 +1,37 @@
+/// `task_path`: the same fork tree names the same tasks under every `Tasks` layer.
+namespace std.tasks;
+
+/// The root's path, its two forks' paths and the paths of the first fork's two forks.
+priv fn task_path_tree() -> Vec<u64> needs { Tasks } {
+    let root = task_path()
+    let (a, b, a0, a1): (u64, u64, u64, u64) = scope {
+        let ta = fork {
+            let mine = task_path()
+            let (x, y) = scope {
+                let tx = fork { task_path() }
+                let ty = fork { task_path() }
+                (tx.join_ok(), ty.join_ok())
+            }
+            (mine, x, y)
+        }
+        let tb = fork { task_path() }
+        let (mine, x, y) = ta.join_ok()
+        (mine, tb.join_ok(), x, y)
+    }
+    [root, a, b, a0, a1, task_path()]
+}
+
+test "task_path: root is 0, forks differ, and the tree is the same under Deterministic and PoolTasks" {
+    let det = provide { Tasks.Deterministic } { task_path_tree() }
+    let pool = provide { PoolTasks } { task_path_tree() }
+    assert det[0] == 0u64 && det[5] == 0u64
+    assert det[1] != 0u64 && det[2] != 0u64 && det[1] != det[2]
+    assert det[3] != det[4] && det[3] != det[1] && det[3] != det[2]
+    for i in 0u64..det.len() { assert det[i] == pool[i] }
+}
+
+test "task_path: a second run of the same tree gives the same paths" {
+    let first = provide { PoolTasks } { task_path_tree() }
+    let again = provide { PoolTasks } { task_path_tree() }
+    for i in 0u64..first.len() { assert first[i] == again[i] }
+}

@@ -52,6 +52,44 @@ priv fn task_tid() -> u64 = @intrinsic("current_tid");
 @inline(always)
 pub fn job_id() -> u64 { std.rt.current_job_id() }
 
+/// The running task's place in the fork tree, as a hash: `0` for the root task, and the `k`-th
+/// `fork` (from 0) of a task whose path is `p` runs with `hash(p, k)`. A task's forks are counted
+/// in the order its own code reaches them, so the path names the same task in every run, under
+/// [[PoolTasks]], [[Tasks.Deterministic]] and the VM's fibers alike. `0` on a 256-byte TLS host.
+pub fn task_path() -> u64 { if task_path_tls() { std.rt.task_tls_read(std.rt.TLS_TASK_PATH) } else { 0u64 } }
+
+/// The running task's path and fork count, saved by [[task_path_enter]] for [[task_path_leave]].
+@derive(Copy) pub struct TaskPathMark { priv path: u64, priv forks: u64 }
+
+/// The path of the next task this one forks, counting the fork. Called by `fork { .. }` before it forks.
+@overflow(wrap)
+pub fn task_path_fork() -> u64 {
+    if !task_path_tls() { return 0u64 }
+    let k = std.rt.task_tls_read(std.rt.TLS_TASK_FORKS)
+    std.rt.task_tls_write(std.rt.TLS_TASK_FORKS, k + 1u64)
+    let x = (std.rt.task_tls_read(std.rt.TLS_TASK_PATH) ^ (k + 1u64)) * 0x9e3779b97f4a7c15u64
+    let y = (x ^ (x >> 31u64)) * 0xbf58476d1ce4e5b9u64
+    y ^ (y >> 29u64)
+}
+
+/// Starts a forked task's body under `path`, with no forks yet. Called by `fork { .. }` in the task.
+pub fn task_path_enter(path: u64) -> TaskPathMark {
+    if !task_path_tls() { return TaskPathMark { path: 0u64, forks: 0u64 } }
+    let saved = TaskPathMark { path: std.rt.task_tls_read(std.rt.TLS_TASK_PATH), forks: std.rt.task_tls_read(std.rt.TLS_TASK_FORKS) }
+    std.rt.task_tls_write(std.rt.TLS_TASK_PATH, path)
+    std.rt.task_tls_write(std.rt.TLS_TASK_FORKS, 0u64)
+    saved
+}
+
+/// Puts back what [[task_path_enter]] saved, as the forked body ends.
+pub fn task_path_leave(saved: TaskPathMark) {
+    if !task_path_tls() { return }
+    std.rt.task_tls_write(std.rt.TLS_TASK_PATH, saved.path)
+    std.rt.task_tls_write(std.rt.TLS_TASK_FORKS, saved.forks)
+}
+
+priv fn task_path_tls() -> bool { (std.rt.task_tls_read(std.rt.TLS_FLAGS) & std.rt.TLS_FLAG_EXT_512) != 0u64 }
+
 /// Stack-pinned scope frame with inline atomic cancel/seq/PRNG/live cells (0 B heap per scope).
 /// `cancel_cell` holds the parent scope's cancel address (`0` at a root) until cancelled or exited,
 /// then `SCOPE_CANCELLED`, so a scope-bound `CancelToken` walks every enclosing scope inline.

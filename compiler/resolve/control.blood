@@ -127,12 +127,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
             fill_expr(mut c, id, std.meta.ExprNode.Scope { max_concurrency, body: bd })
             id
         }
-        blood.SurfaceExprKind.Fork { body } => {
-            let id = reserve_expr(mut c)
-            let bd = expr(mut c, scope, body)?
-            fill_expr(mut c, id, std.meta.ExprNode.Fork { body: bd })
-            id
-        }
+        blood.SurfaceExprKind.Fork { body } => control_fork(mut c, scope, body, span)?
         blood.SurfaceExprKind.WithTimeout { duration, body } => {
             let id = reserve_expr(mut c)
             let dur_m = lookup_dotted_mut(mut c, "std.time.Duration", span)?
@@ -202,6 +197,66 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
         }
         _ => fail gap(span, blood.Feature.Construct { what: blood.Construct.Malformed })
     }
+}
+
+/// `fork { body }` with its task path ([[std.tasks.task_path]]):
+/// `{ let p = task_path_fork(); fork { let s = task_path_enter(p); defer task_path_leave(s); body } }`,
+/// the helpers in `std.tasks`. A definition resolved without them (a fixture with no std) forks plain.
+priv fn control_fork(mut c: Ctx, scope: Scope, body: blood.SurfaceExprId, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
+    let helpers = try {
+        Option.Some((
+            lookup_dotted_mut(mut c, "std.tasks.task_path_fork", span)?,
+            lookup_dotted_mut(mut c, "std.tasks.task_path_enter", span)?,
+            lookup_dotted_mut(mut c, "std.tasks.task_path_leave", span)?,
+        ))
+    } catch { _ => Option.None }
+    let .Some((m_fork, m_enter, m_leave)) = helpers else {
+        let id = reserve_expr(mut c)
+        let bd = expr(mut c, scope, body)?
+        fill_expr(mut c, id, std.meta.ExprNode.Fork { body: bd })
+        return id
+    }
+    if c.depth + c.wire_extra + 5 >= MAX_WIRE_RESOLVE_DEPTH { fail depth_reject(span) }
+    let outer = reserve_expr(mut c)
+    let path_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: outer.id.to_u32() })?
+    let path_v = control_std_call(mut c, m_fork, Option.None, span)?
+    let path_level = scope.depth
+    c.binders.push("__task_path")
+    let inner = scope
+    bind(mut c, mut inner, "")
+    let fork_id = reserve_expr(mut c)
+    let entered = reserve_expr(mut c)
+    let saved_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: entered.id.to_u32() })?
+    let saved_v = control_std_call(mut c, m_enter, Option.Some(path_level), span)?
+    let saved_level = inner.depth
+    c.binders.push("__task_saved")
+    let body_scope = inner
+    bind(mut c, mut body_scope, "")
+    let guarded = reserve_expr(mut c)
+    let leave = control_std_call(mut c, m_leave, Option.Some(saved_level), span)?
+    let prev_wire_extra = c.wire_extra
+    c.wire_extra = prev_wire_extra + 3
+    defer { c.wire_extra = prev_wire_extra }
+    let bd = expr(mut c, body_scope, body)?
+    fill_expr(mut c, guarded, std.meta.ExprNode.Defer { action: leave, body: bd })
+    fill_expr(mut c, entered, std.meta.ExprNode.Let { ty: saved_ty, value: saved_v, name: level_name(saved_level), body: guarded })
+    fill_expr(mut c, fork_id, std.meta.ExprNode.Fork { body: entered })
+    fill_expr(mut c, outer, std.meta.ExprNode.Let { ty: path_ty, value: path_v, name: level_name(path_level), body: fork_id })
+    outer
+}
+
+/// A call of the function `m` names, with the local at `arg` (a binder level) as its one argument.
+priv fn control_std_call(mut c: Ctx, m: Meaning, arg: Option<u32>, at: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected } {
+    let e = reserve_expr(mut c)
+    let callee = meaning_ref_synth(mut c, m, at)?
+    let args: Vec<std.meta.CallArg> = []
+    if arg is .Some(level) {
+        let a = reserve_expr(mut c)
+        fill_expr(mut c, a, std.meta.ExprNode.Local { name: level_name(level) })
+        args.push(std.meta.CallArg { convention: std.meta.Convention.Read, value: a })
+    }
+    fill_expr(mut c, e, std.meta.ExprNode.Call { callee, type_args: [], has_member: false, member: "", args })
+    e
 }
 
 priv fn control_expr_at(s: blood.Surface, idx: u64, i: u64, span: blood.TextSpan) -> blood.SurfaceExprId fails { blood.Unsupported } {

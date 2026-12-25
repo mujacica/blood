@@ -381,6 +381,8 @@ pub const TLS_PROF_STATE: u64 = 136u64;
 /// - word 41 (`328u64`): [[TLS_BOX_DEPTH_16]] (requires `rt_tls_has_ext512()`)
 /// - word 42 (`336u64`): [[TLS_CONT_END]] (requires `rt_tls_has_ext512()`)
 /// - word 43 (`344u64`): [[TLS_PREEMPT_PTR]] (requires `rt_tls_has_ext512()`)
+/// - word 44 (`352u64`): [[TLS_TASK_PATH]] (requires `rt_tls_has_ext512()`)
+/// - word 45 (`360u64`): [[TLS_TASK_FORKS]] (requires `rt_tls_has_ext512()`)
 pub const TLS_LOCKDEP: u64 = 240u64;
 /// Address of this thread's [[DetTlsSlot]] while it runs as a deterministic worker (word 32,
 /// `std/rt/det/runtime.blood`), else `0`. Needs [[rt_tls_has_ext512]]; read it through
@@ -432,6 +434,10 @@ pub const TLS_CONT_END: u64 = 336u64;
 /// (`ST_PREEMPT`) on the global root pool page (word 43; requires [[rt_tls_has_ext512]]), or `0`
 /// when not attached to a global pool slot.
 pub const TLS_PREEMPT_PTR: u64 = 344u64;
+/// The running task's path hash ([[std.tasks.task_path]]), `0` for the root task (word 44).
+pub const TLS_TASK_PATH: u64 = 352u64;
+/// How many `fork`s the running task has made so far (word 45).
+pub const TLS_TASK_FORKS: u64 = 360u64;
 /// Bit of [[TLS_JOB_ID]] marking a job forked inline (bit 63), never part of an id.
 pub const JOB_INLINE_BIT: u64 = 0x8000_0000_0000_0000u64;
 /// The id bits of [[TLS_JOB_ID]] (bits 0..62), and so the largest job id.
