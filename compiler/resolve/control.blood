@@ -129,13 +129,24 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
         }
         blood.SurfaceExprKind.Fork { body } => control_fork(mut c, scope, body, span)?
         blood.SurfaceExprKind.WithTimeout { duration, body } => {
+            if control_path_helpers(mut c, span)? is .Some(helpers) {
+                if c.depth + c.wire_extra + 5 >= MAX_WIRE_RESOLVE_DEPTH { fail depth_reject(span) }
+                let outer = reserve_expr(mut c)
+                let (path_ty, path_v, path_level, inner) = control_path_let(mut c, scope, helpers, outer, span)?
+                let prev_wire_extra = c.wire_extra
+                c.wire_extra = prev_wire_extra + 1
+                defer { c.wire_extra = prev_wire_extra }
+                let id = reserve_expr(mut c)
+                let (duration_ty, timeout_ty, wait_fn) = control_timeout_refs(mut c, span)?
+                let dur = expr(mut c, inner, duration)?
+                c.wire_extra = prev_wire_extra + 3
+                let bd = control_path_enter(mut c, inner, helpers, path_level, body, span)?
+                fill_expr(mut c, id, std.meta.ExprNode.WithTimeout { duration_ty, timeout_ty, wait_fn, duration: dur, body: bd })
+                fill_expr(mut c, outer, std.meta.ExprNode.Let { ty: path_ty, value: path_v, name: level_name(path_level), body: id })
+                return outer
+            }
             let id = reserve_expr(mut c)
-            let dur_m = lookup_dotted_mut(mut c, "std.time.Duration", span)?
-            let duration_ty = meaning_ref_synth(mut c, dur_m, span)?
-            let to_m = lookup_dotted_mut(mut c, "std.tasks.Timeout", span)?
-            let timeout_ty = meaning_ref_synth(mut c, to_m, span)?
-            let wait_m = lookup_dotted_mut(mut c, "std.tasks.CancelToken.wait_timeout", span)?
-            let wait_fn = meaning_ref_synth(mut c, wait_m, span)?
+            let (duration_ty, timeout_ty, wait_fn) = control_timeout_refs(mut c, span)?
             let dur = expr(mut c, scope, duration)?
             let bd = expr(mut c, scope, body)?
             fill_expr(mut c, id, std.meta.ExprNode.WithTimeout { duration_ty, timeout_ty, wait_fn, duration: dur, body: bd })
@@ -169,6 +180,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
         }
         blood.SurfaceExprKind.All { arms } => {
             let n = arms.len()
+            if control_path_helpers(mut c, span)? is .Some(helpers) { if n != 0 { return control_arms_with_paths(mut c, scope, helpers, idx, n, Option.None, span)? } }
             let id = reserve_expr(mut c)
             let out = control_exprs_at(mut c, scope, idx, n, span)?
             fill_expr(mut c, id, std.meta.ExprNode.All { arms: out })
@@ -176,6 +188,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
         }
         blood.SurfaceExprKind.Race { arms, ok_only } => {
             let n = arms.len()
+            if control_path_helpers(mut c, span)? is .Some(helpers) { if n != 0 { return control_arms_with_paths(mut c, scope, helpers, idx, n, Option.Some(ok_only), span)? } }
             let id = reserve_expr(mut c)
             let out = control_exprs_at(mut c, scope, idx, n, span)?
             fill_expr(mut c, id, std.meta.ExprNode.Race { arms: out, ok_only })
@@ -199,18 +212,67 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
     }
 }
 
-/// `fork { body }` with its task path ([[std.tasks.task_path]]):
-/// `{ let p = task_path_fork(); fork { let s = task_path_enter(p); defer task_path_leave(s); body } }`,
-/// the helpers in `std.tasks`. A definition resolved without them (a fixture with no std) forks plain.
-priv fn control_fork(mut c: Ctx, scope: Scope, body: blood.SurfaceExprId, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
-    let helpers: Option<(Meaning, Meaning, Meaning)> = try {
+/// The `std.tasks` helpers that give a forked task its path ([[std.tasks.task_path]]): `task_path_fork`,
+/// `task_path_enter` and `task_path_leave`. `None` for a definition resolved without them (a fixture
+/// with no std), which forks plain.
+priv fn control_path_helpers(mut c: Ctx, span: blood.TextSpan) -> Option<(Meaning, Meaning, Meaning)> fails { blood.Unsupported } {
+    try {
         Option.Some((
             lookup_dotted_mut(mut c, "std.tasks.task_path_fork", span)?,
             lookup_dotted_mut(mut c, "std.tasks.task_path_enter", span)?,
             lookup_dotted_mut(mut c, "std.tasks.task_path_leave", span)?,
         ))
     } catch { blood.Rejected { .. } => Option<(Meaning, Meaning, Meaning)>.None, _ => ? }
-    let .Some((m_fork, m_enter, m_leave)) = helpers else {
+}
+
+/// The type, value and binder level of `let p = task_path_fork()` with `outer` as its reserved node,
+/// and the scope its body sees `p` in. The caller fills `outer` once the body is resolved.
+priv fn control_path_let(mut c: Ctx, scope: Scope, helpers: (Meaning, Meaning, Meaning), outer: std.meta.Expr, span: blood.TextSpan) -> (std.meta.Ty, std.meta.Expr, u32, Scope) fails { blood.Rejected, blood.Unsupported } {
+    let (m_fork, _, _) = helpers
+    let path_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: outer.id.to_u32() })?
+    let path_v = control_std_call(mut c, m_fork, Option.None, span)?
+    let path_level = scope.depth
+    c.binders.push("__task_path")
+    let inner = scope
+    bind(mut c, mut inner, "")
+    (path_ty, path_v, path_level, inner)
+}
+
+/// `{ let s = task_path_enter(p); defer task_path_leave(s); body }`, with `p` the local at `path_level`:
+/// what runs first in a forked task. Two wire levels above `body`, which the caller counts.
+priv fn control_path_enter(mut c: Ctx, scope: Scope, helpers: (Meaning, Meaning, Meaning), path_level: u32, body: blood.SurfaceExprId, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
+    let (_, m_enter, m_leave) = helpers
+    let entered = reserve_expr(mut c)
+    let saved_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: entered.id.to_u32() })?
+    let saved_v = control_std_call(mut c, m_enter, Option.Some(path_level), span)?
+    let saved_level = scope.depth
+    c.binders.push("__task_saved")
+    let body_scope = scope
+    bind(mut c, mut body_scope, "")
+    let guarded = reserve_expr(mut c)
+    let leave = control_std_call(mut c, m_leave, Option.Some(saved_level), span)?
+    let bd = expr(mut c, body_scope, body)?
+    fill_expr(mut c, guarded, std.meta.ExprNode.Defer { action: leave, body: bd })
+    fill_expr(mut c, entered, std.meta.ExprNode.Let { ty: saved_ty, value: saved_v, name: level_name(saved_level), body: guarded })
+    entered
+}
+
+/// The definitions `with_timeout` lowers through: `std.time.Duration`, `std.tasks.Timeout` and
+/// `std.tasks.CancelToken.wait_timeout`.
+priv fn control_timeout_refs(mut c: Ctx, span: blood.TextSpan) -> (std.meta.Def, std.meta.Def, std.meta.Def) fails { blood.Rejected, blood.Unsupported } {
+    let dur_m = lookup_dotted_mut(mut c, "std.time.Duration", span)?
+    let duration_ty = meaning_ref_synth(mut c, dur_m, span)?
+    let to_m = lookup_dotted_mut(mut c, "std.tasks.Timeout", span)?
+    let timeout_ty = meaning_ref_synth(mut c, to_m, span)?
+    let wait_m = lookup_dotted_mut(mut c, "std.tasks.CancelToken.wait_timeout", span)?
+    let wait_fn = meaning_ref_synth(mut c, wait_m, span)?
+    (duration_ty, timeout_ty, wait_fn)
+}
+
+/// `fork { body }` with its task path:
+/// `{ let p = task_path_fork(); fork { let s = task_path_enter(p); defer task_path_leave(s); body } }`.
+priv fn control_fork(mut c: Ctx, scope: Scope, body: blood.SurfaceExprId, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
+    let .Some(helpers) = control_path_helpers(mut c, span)? else {
         let id = reserve_expr(mut c)
         let bd = expr(mut c, scope, body)?
         fill_expr(mut c, id, std.meta.ExprNode.Fork { body: bd })
@@ -218,31 +280,51 @@ priv fn control_fork(mut c: Ctx, scope: Scope, body: blood.SurfaceExprId, span: 
     }
     if c.depth + c.wire_extra + 5 >= MAX_WIRE_RESOLVE_DEPTH { fail depth_reject(span) }
     let outer = reserve_expr(mut c)
-    let path_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: outer.id.to_u32() })?
-    let path_v = control_std_call(mut c, m_fork, Option.None, span)?
-    let path_level = scope.depth
-    c.binders.push("__task_path")
-    let inner = scope
-    bind(mut c, mut inner, "")
+    let (path_ty, path_v, path_level, inner) = control_path_let(mut c, scope, helpers, outer, span)?
     let fork_id = reserve_expr(mut c)
-    let entered = reserve_expr(mut c)
-    let saved_ty = control_ty(mut c, Option.None, blood.Open.LetType { expr: entered.id.to_u32() })?
-    let saved_v = control_std_call(mut c, m_enter, Option.Some(path_level), span)?
-    let saved_level = inner.depth
-    c.binders.push("__task_saved")
-    let body_scope = inner
-    bind(mut c, mut body_scope, "")
-    let guarded = reserve_expr(mut c)
-    let leave = control_std_call(mut c, m_leave, Option.Some(saved_level), span)?
     let prev_wire_extra = c.wire_extra
     c.wire_extra = prev_wire_extra + 3
     defer { c.wire_extra = prev_wire_extra }
-    let bd = expr(mut c, body_scope, body)?
-    fill_expr(mut c, guarded, std.meta.ExprNode.Defer { action: leave, body: bd })
-    fill_expr(mut c, entered, std.meta.ExprNode.Let { ty: saved_ty, value: saved_v, name: level_name(saved_level), body: guarded })
+    let entered = control_path_enter(mut c, inner, helpers, path_level, body, span)?
     fill_expr(mut c, fork_id, std.meta.ExprNode.Fork { body: entered })
     fill_expr(mut c, outer, std.meta.ExprNode.Let { ty: path_ty, value: path_v, name: level_name(path_level), body: fork_id })
     outer
+}
+
+/// `all { .. }` (`race` is `None`) or `race { .. }` / `race_ok { .. }` with a task path for each of its
+/// `n` arms, each counted in the parent in source order before any arm forks:
+/// `{ let p0 = task_path_fork(); ..; all { { let s = task_path_enter(p0); defer task_path_leave(s); arm0 }, .. } }`.
+priv fn control_arms_with_paths(mut c: Ctx, scope: Scope, helpers: (Meaning, Meaning, Meaning), idx: u64, n: u64, race: Option<bool>, span: blood.TextSpan) -> std.meta.Expr fails { blood.Rejected, blood.Unsupported } {
+    // `n` lets, the `all`/`race`, then each arm's let and defer above the arm.
+    if c.depth + c.wire_extra + n + 4 >= MAX_WIRE_RESOLVE_DEPTH { fail depth_reject(span) }
+    let lets: Vec<(std.meta.Expr, std.meta.Ty, std.meta.Expr, u32)> = Vec.with_capacity<(std.meta.Expr, std.meta.Ty, std.meta.Expr, u32)>(n)
+    let inner = scope
+    for _ in 0..n {
+        let outer = reserve_expr(mut c)
+        let (path_ty, path_v, path_level, next) = control_path_let(mut c, inner, helpers, outer, span)?
+        lets.push((outer, path_ty, path_v, path_level))
+        inner = next
+    }
+    let id = reserve_expr(mut c)
+    let prev_wire_extra = c.wire_extra
+    c.wire_extra = prev_wire_extra + n + 2
+    defer { c.wire_extra = prev_wire_extra }
+    let out: Vec<std.meta.Expr> = Vec.with_capacity<std.meta.Expr>(n)
+    for i in 0..n {
+        let (_, _, _, path_level) = lets[i]
+        out.push(control_path_enter(mut c, inner, helpers, path_level, control_expr_at(c.s, idx, i, span)?, span)?)
+    }
+    match race {
+        Option.Some(ok_only) => fill_expr(mut c, id, std.meta.ExprNode.Race { arms: out, ok_only }),
+        Option.None => fill_expr(mut c, id, std.meta.ExprNode.All { arms: out }),
+    }
+    let body = id
+    for k in 0..n {
+        let (outer, path_ty, path_v, path_level) = lets[n - 1 - k]
+        fill_expr(mut c, outer, std.meta.ExprNode.Let { ty: path_ty, value: path_v, name: level_name(path_level), body })
+        body = outer
+    }
+    body
 }
 
 /// A call of the function `m` names, with the local at `arg` (a binder level) as its one argument.

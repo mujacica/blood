@@ -57,3 +57,24 @@ test "task_path: parallel_for's forked runs get a path, the same under Determini
     assert det[0] == 0u64 && det[1] != 0u64 && det[2] != 0u64 && det[1] != det[2]
     for i in 0u64..3u64 { assert det[i] == pool[i] }
 }
+
+/// The paths `all`, `race_ok` and `with_timeout` run their arms under, then a plain fork's.
+priv fn task_path_arms() -> Vec<u64> needs { Tasks } {
+    let mark = task_path_enter(0u64)
+    defer task_path_leave(mark)
+    let (a, b) = all { task_path(), task_path() }
+    let r = race_ok { task_path() }
+    let w = try { with_timeout(std.time.seconds(10)) { task_path() } } catch { Timeout {} => 0u64 }
+    let f = scope { fork { task_path() }.join_ok() }
+    [a, b, r, w, f]
+}
+
+test "task_path: all, race_ok and with_timeout arms get distinct paths, the same under Deterministic and PoolTasks" {
+    let det = provide { Tasks.Deterministic } { task_path_arms() }
+    let pool = provide { PoolTasks } { task_path_arms() }
+    for i in 0u64..det.len() {
+        assert det[i] != 0u64
+        for j in (i + 1u64)..det.len() { assert det[i] != det[j] }
+        assert det[i] == pool[i]
+    }
+}

@@ -18,13 +18,14 @@ priv fn tp_write(path: str, text: str) needs { std.os.Libc } fails { std.os.Errn
 priv const TASK_PATH_APP_SRC: str = """
 namespace tp_e2e;
 
-/// The root's path and its two forks' paths.
+/// The root's path, its two forks' paths and its two `all` arms' paths.
 fn forked() -> Vec<u64> needs { std.tasks.Tasks } {
     let root = std.tasks.task_path()
     scope {
         let a = fork { std.tasks.task_path() }
         let b = fork { std.tasks.task_path() }
-        [root, a.join_ok(), b.join_ok()]
+        let (x, y) = all { std.tasks.task_path(), std.tasks.task_path() }
+        [root, a.join_ok(), b.join_ok(), x, y]
     }
 }
 
