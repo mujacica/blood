@@ -37,3 +37,18 @@ test "task_path: a second run of the same tree gives the same paths" {
     let again = provide { PoolTasks } { task_path_tree() }
     for i in 0u64..first.len() { assert first[i] == again[i] }
 }
+
+/// The path each of `parallel_for(3)`'s indices ran under.
+priv fn task_path_workers() -> Vec<u64> needs { Tasks } {
+    let seen = ParCounts64 { raw: [0u64; 64] }
+    let at = par_counts_addr(seen)
+    parallel_for(3u64, |i: u64| -> () { std.rt.atomic_store_at<u64>(at + i * 8u64, task_path(), std.sync.Ordering.Release) })
+    [std.rt.atomic_load_at<u64>(at + i * 8u64, std.sync.Ordering.Acquire) for i in 0u64..3u64]
+}
+
+test "task_path: parallel_for's forked runs get a path, the same under Deterministic and PoolTasks" {
+    let det = provide { Tasks.Deterministic } { task_path_workers() }
+    let pool = provide { PoolTasks } { task_path_workers() }
+    assert det[0] == 0u64 && det[1] != 0u64 && det[2] != 0u64 && det[1] != det[2]
+    for i in 0u64..3u64 { assert det[i] == pool[i] }
+}
